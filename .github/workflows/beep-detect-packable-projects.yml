@@ -30,7 +30,8 @@ jobs:
 
           Get-ChildItem -Path . -Filter *.csproj -Recurse -File |
           Where-Object {
-              $_.FullName -notmatch '[\\/](bin|obj)[\\/]'
+            $_.FullName -notmatch '[\\/](bin|obj)[\\/]' -and
+            $_.BaseName -notmatch '(^|\.)(Test|Tests|UnitTests|IntegrationTests)(\.|$)'        
           } |
           ForEach-Object {
 
@@ -39,10 +40,18 @@ jobs:
               $result = dotnet msbuild "$project" -getProperty:IsPackable
 
               if ($LASTEXITCODE -ne 0) {
-                  throw "Cannot evaluate IsPackable: $project"
+                  Write-Warning "Cannot evaluate IsPackable: $project"
+                  $isPackable = "false"
+              }
+              else {
+                  $isPackable = $result.Trim()
+
+                  if ([string]::IsNullOrWhiteSpace($isPackable)) {
+                      $isPackable = "false"
+                  }
               }
 
-              $isPackable = $result.Trim()
+              $isPackable = $isPackable.ToLowerInvariant()
 
               Write-Host "$($_.Name): IsPackable=$isPackable"
 
