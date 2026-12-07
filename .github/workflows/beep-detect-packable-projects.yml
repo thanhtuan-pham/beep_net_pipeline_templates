@@ -5,14 +5,16 @@ on:
   workflow_call:
     outputs:
       projects:
-        description: Packable project paths
+        description: "JSON list of packable projects"
         value: ${{ jobs.detect.outputs.projects }}
+
       has-packable:
-        description: Has packable projects
+        description: "Whether packable projects exist"
         value: ${{ jobs.detect.outputs.has-packable }}
 
 jobs:
   detect:
+    name: Detect Packable Projects
     runs-on: ubuntu-latest
 
     outputs:
@@ -20,52 +22,82 @@ jobs:
       has-packable: ${{ steps.scan.outputs.has-packable }}
 
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
 
       - name: Detect IsPackable projects
         id: scan
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+
           $projects = @()
 
-          Get-ChildItem -Path . -Filter *.csproj -Recurse -File |
-          Where-Object {
-            $_.FullName -notmatch '[\\/](bin|obj)[\\/]' -and
-            $_.BaseName -notmatch '(^|\.)(Test|Tests|UnitTests|IntegrationTests)(\.|$)'        
-          } |
-          ForEach-Object {
+          Write-Host "Scanning .csproj files..."
 
-              $project = $_.FullName
-
-              $result = dotnet msbuild "$project" -getProperty:IsPackable
-
-              if ($LASTEXITCODE -ne 0) {
-                  Write-Warning "Cannot evaluate IsPackable: $project"
-                  $isPackable = "false"
+          $projectFiles = @(
+              Get-ChildItem `
+                  -Path $env:GITHUB_WORKSPACE `
+                  -Filter "*.csproj" `
+                  -Recurse `
+                  -File |
+              Where-Object {
+                  $_.FullName -notmatch '[\\/](bin|obj)[\\/]' -and
+                  $_.BaseName -notmatch '(^|\.)(Test|Tests|UnitTests|IntegrationTests)(\.|$)'
               }
-              else {
-                  $isPackable = $result.Trim()
+          )
 
-                  if ([string]::IsNullOrWhiteSpace($isPackable)) {
-                      $isPackable = "false"
+          foreach ($project in $projectFiles) {
+
+              Write-Host ""
+              Write-Host "Checking: $($project.Name)"
+
+              $isPackable = $false
+
+              try {
+                  [xml]$xml = Get-Content -Path $project.FullName -Raw
+
+                  $properties = $xml.SelectNodes(
+                      "//*[local-name()='PropertyGroup']/*[local-name()='IsPackable']"
+                  )
+
+                  foreach ($property in $properties) {
+                      if ($property.InnerText.Trim() -ieq "true") {
+                          $isPackable = $true
+                          break
+                      }
                   }
               }
+              catch {
+                  Write-Warning "Cannot read project: $($project.FullName)"
+                  Write-Warning $_.Exception.Message
+              }
 
-              $isPackable = $isPackable.ToLowerInvariant()
+              Write-Host "IsPackable=$isPackable"
 
-              Write-Host "$($_.Name): IsPackable=$isPackable"
+              if ($isPackable) {
 
-              if ($isPackable -eq "true") {
                   $relativePath = [System.IO.Path]::GetRelativePath(
                       $env:GITHUB_WORKSPACE,
-                      $project
+                      $project.FullName
                   )
 
                   $projects += $relativePath
+
+                  Write-Host "Added: $relativePath"
               }
           }
 
-          $json = ConvertTo-Json -InputObject @($projects) -Compress
+          $projects = @($projects | Sort-Object -Unique)
+
+          $json = ConvertTo-Json `
+              -InputObject @($projects) `
+              -Compress
 
           "projects=$json" >> $env:GITHUB_OUTPUT
 
@@ -75,3 +107,9 @@ jobs:
           else {
               "has-packable=false" >> $env:GITHUB_OUTPUT
           }
+
+          Write-Host ""
+          Write-Host "================================"
+          Write-Host "Packable projects: $($projects.Count)"
+          Write-Host "Result: $json"
+          Write-Host "================================"
