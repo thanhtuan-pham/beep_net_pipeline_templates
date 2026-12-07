@@ -1,0 +1,68 @@
+
+name: Detect Packable Projects
+
+on:
+  workflow_call:
+    outputs:
+      projects:
+        description: Packable project paths
+        value: ${{ jobs.detect.outputs.projects }}
+      has-packable:
+        description: Has packable projects
+        value: ${{ jobs.detect.outputs.has-packable }}
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+
+    outputs:
+      projects: ${{ steps.scan.outputs.projects }}
+      has-packable: ${{ steps.scan.outputs.has-packable }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Detect IsPackable projects
+        id: scan
+        shell: pwsh
+        run: |
+          $projects = @()
+
+          Get-ChildItem -Path . -Filter *.csproj -Recurse -File |
+          Where-Object {
+              $_.FullName -notmatch '[\\/](bin|obj)[\\/]'
+          } |
+          ForEach-Object {
+
+              $project = $_.FullName
+
+              $result = dotnet msbuild "$project" -getProperty:IsPackable
+
+              if ($LASTEXITCODE -ne 0) {
+                  throw "Cannot evaluate IsPackable: $project"
+              }
+
+              $isPackable = $result.Trim()
+
+              Write-Host "$($_.Name): IsPackable=$isPackable"
+
+              if ($isPackable -eq "true") {
+                  $relativePath = [System.IO.Path]::GetRelativePath(
+                      $env:GITHUB_WORKSPACE,
+                      $project
+                  )
+
+                  $projects += $relativePath
+              }
+          }
+
+          $json = ConvertTo-Json -InputObject @($projects) -Compress
+
+          "projects=$json" >> $env:GITHUB_OUTPUT
+
+          if ($projects.Count -gt 0) {
+              "has-packable=true" >> $env:GITHUB_OUTPUT
+          }
+          else {
+              "has-packable=false" >> $env:GITHUB_OUTPUT
+          }
