@@ -1,44 +1,48 @@
 
-name: Detect Packable Projects
+name: Detect Project Properties
 
 on:
   workflow_call:
     outputs:
-      projects:
+      packable-projects:
         description: "JSON list of packable projects"
-        value: ${{ jobs.detect.outputs.projects }}
+        value: ${{ jobs.detect.outputs.packable-projects }}
+
+      deploy-projects:
+        description: "JSON list of deploy projects"
+        value: ${{ jobs.detect.outputs.deploy-projects }}
 
       has-packable:
         description: "Whether packable projects exist"
         value: ${{ jobs.detect.outputs.has-packable }}
 
+      has-deploy:
+        description: "Whether deploy projects exist"
+        value: ${{ jobs.detect.outputs.has-deploy }}
+
 jobs:
   detect:
-    name: Detect Packable Projects
+    name: Detect Project Properties
     runs-on: ubuntu-latest
 
     outputs:
-      projects: ${{ steps.scan.outputs.projects }}
+      packable-projects: ${{ steps.scan.outputs.packable-projects }}
+      deploy-projects: ${{ steps.scan.outputs.deploy-projects }}
       has-packable: ${{ steps.scan.outputs.has-packable }}
+      has-deploy: ${{ steps.scan.outputs.has-deploy }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '10.0.x'
-
-      - name: Detect IsPackable projects
+      - name: Detect IsPackable and IsDeploy
         id: scan
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
 
-          $projects = @()
-
-          Write-Host "Scanning .csproj files..."
+          $packableProjects = @()
+          $deployProjects = @()
 
           $projectFiles = @(
               Get-ChildItem `
@@ -58,58 +62,71 @@ jobs:
               Write-Host "Checking: $($project.Name)"
 
               $isPackable = $false
+              $isDeploy = $false
 
               try {
                   [xml]$xml = Get-Content -Path $project.FullName -Raw
 
                   $properties = $xml.SelectNodes(
-                      "//*[local-name()='PropertyGroup']/*[local-name()='IsPackable']"
+                      "//*[local-name()='PropertyGroup']/*"
                   )
 
                   foreach ($property in $properties) {
-                      if ($property.InnerText.Trim() -ieq "true") {
-                          $isPackable = $true
-                          break
+                      $value = $property.InnerText.Trim()
+
+                      if ($value -ine "true") {
+                          continue
+                      }
+
+                      switch ($property.LocalName) {
+                          "IsPackable" {
+                              $isPackable = $true
+                          }
+                          "IsDeploy" {
+                              $isDeploy = $true
+                          }
                       }
                   }
               }
               catch {
                   Write-Warning "Cannot read project: $($project.FullName)"
                   Write-Warning $_.Exception.Message
+                  continue
               }
+
+              $relativePath = [System.IO.Path]::GetRelativePath(
+                  $env:GITHUB_WORKSPACE,
+                  $project.FullName
+              )
 
               Write-Host "IsPackable=$isPackable"
+              Write-Host "IsDeploy=$isDeploy"
 
               if ($isPackable) {
+                  $packableProjects += $relativePath
+                  Write-Host "Added to NuGet: $relativePath"
+              }
 
-                  $relativePath = [System.IO.Path]::GetRelativePath(
-                      $env:GITHUB_WORKSPACE,
-                      $project.FullName
-                  )
-
-                  $projects += $relativePath
-
-                  Write-Host "Added: $relativePath"
+              if ($isDeploy) {
+                  $deployProjects += $relativePath
+                  Write-Host "Added to Deploy: $relativePath"
               }
           }
 
-          $projects = @($projects | Sort-Object -Unique)
+          $packableProjects = @($packableProjects | Sort-Object -Unique)
+          $deployProjects = @($deployProjects | Sort-Object -Unique)
 
-          $json = ConvertTo-Json `
-              -InputObject @($projects) `
-              -Compress
+          $packableJson = ConvertTo-Json -InputObject @($packableProjects) -Compress
+          $deployJson = ConvertTo-Json -InputObject @($deployProjects) -Compress
 
-          "projects=$json" >> $env:GITHUB_OUTPUT
+          "packable-projects=$packableJson" >> $env:GITHUB_OUTPUT
+          "deploy-projects=$deployJson" >> $env:GITHUB_OUTPUT
 
-          if ($projects.Count -gt 0) {
-              "has-packable=true" >> $env:GITHUB_OUTPUT
-          }
-          else {
-              "has-packable=false" >> $env:GITHUB_OUTPUT
-          }
+          "has-packable=$($packableProjects.Count -gt 0 | ForEach-Object { $_.ToString().ToLowerInvariant() })" >> $env:GITHUB_OUTPUT
+          "has-deploy=$($deployProjects.Count -gt 0 | ForEach-Object { $_.ToString().ToLowerInvariant() })" >> $env:GITHUB_OUTPUT
 
           Write-Host ""
           Write-Host "================================"
-          Write-Host "Packable projects: $($projects.Count)"
-          Write-Host "Result: $json"
+          Write-Host "Packable: $packableJson"
+          Write-Host "Deploy:   $deployJson"
           Write-Host "================================"
