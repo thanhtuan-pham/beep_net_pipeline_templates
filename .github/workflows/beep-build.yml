@@ -146,107 +146,32 @@ jobs:
               --no-restore
           fi
 
-
-      # ========================================================
-      # UNIT TESTS
-      # ========================================================
-
-      - name: Run Unit Tests
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          mkdir -p TestResults
-
-          PROJECTS=$(find . -name "*.Tests.Unit*.csproj" -print)
-
-          if [ -z "$PROJECTS" ]; then
-            echo "No unit test projects found."
-            exit 0
-          fi
-
-          while IFS= read -r PROJECT; do
-
-            echo "Testing: $PROJECT"
-
-            PROJECT_NAME=$(basename "$PROJECT" .csproj)
-
-            dotnet test "$PROJECT" \
-              --no-build \
-              --verbosity normal \
-              --logger "trx;LogFileName=${PROJECT_NAME}.trx" \
-              --results-directory "./TestResults"
-
-          done <<< "$PROJECTS"
-     # ========================================================
-      # INTEGRATION TESTS
-      # ========================================================
-
-      - name: Run Integration Tests
-        env:
-          BEEP_GLOBAL_USER: ${{ secrets.BEEP_GLOBAL_USER }}
-          BEEP_GLOBAL_PASSWORD: ${{ secrets.BEEP_GLOBAL_PASSWORD }}
-          BEEP_GLOBAL_TEST_USER: ${{ secrets.BEEP_GLOBAL_TEST_USER }}
-          BEEP_GLOBAL_TEST_PASSWORD: ${{ secrets.BEEP_GLOBAL_TEST_PASSWORD }}
-          BEEP_LOCAL_TEST_USER: ${{ secrets.BEEP_LOCAL_TEST_USER }}
-          BEEP_LOCAL_TEST_PASSWORD: ${{ secrets.BEEP_LOCAL_TEST_PASSWORD }}
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          mkdir -p TestResults
-
-          PROJECTS=$(find . -name "*.Tests.Integration*.csproj" -print)
-
-          if [ -z "$PROJECTS" ]; then
-            echo "No integration test projects found."
-            exit 0
-          fi
-
-          while IFS= read -r PROJECT; do
-
-            echo "Testing: $PROJECT"
-
-            PROJECT_NAME=$(basename "$PROJECT" .csproj)
-
-            dotnet test "$PROJECT" \
-              --no-build \
-              --verbosity normal \
-              --logger "trx;LogFileName=${PROJECT_NAME}.trx" \
-              --results-directory "./TestResults"
-
-          done <<< "$PROJECTS"
-      # ========================================================
-      # TEST RESULTS
-      # ========================================================
-
-      - name: Publish Test Results
-        if: always()
-        uses: EnricoMi/publish-unit-test-result-action@v2
-        with:
-          files: ${{ inputs.results-path }}
-
-      # ==========================================================
-      # PUBLISH NUGET
-  #
-  # Tag v*     -> Production Release
-  # Other ref  -> Pre-release
-  # ==========================================================
-
-  publish:
-    name: Publish NuGet
+  detect:
     needs: ci-build-test
-
+    
     if: |
       inputs.call-publish-nuget &&
       always() &&
       needs.ci-build-test.result == 'success'
+      
+    uses: thanhtuan-pham/beep_net_pipeline_templates/.github/workflows/beep-detect-packable-projects.yml@main
+
+  publish:
+    name: Publish NuGet
+    needs: detect
+    
+    if: needs.detect.outputs.has-packable == 'true'
+
+    strategy:
+      fail-fast: false
+      matrix:
+        project: ${{ fromJSON(needs.detect.outputs.projects) }}
 
     uses: thanhtuan-pham/beep_net_pipeline_templates/.github/workflows/beep-nuget.yml@main
 
     with:
       version: ${{ inputs.version }}
-      solution-path: ${{ inputs.publish-nuget-path }}
+      solution-path: ${{ matrix.project }}
       prefix-tag: ${{ inputs.prefix-tag }}
       prerelease: ${{ !startsWith(github.ref, format('refs/tags/{0}', inputs.prefix-tag)) }}
 
