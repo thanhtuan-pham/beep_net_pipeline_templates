@@ -165,7 +165,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        project: ${{ fromJSON(needs.detect.outputs.projects) }}
+        project: ${{ fromJSON(needs.detect.outputs.packable-projects) }}
 
     uses: thanhtuan-pham/beep_net_pipeline_templates/.github/workflows/beep-nuget.yml@main
 
